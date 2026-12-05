@@ -26,6 +26,8 @@ export interface RequestOptions {
    * ever placing that capability in the refresh token itself.
    */
   _refreshAccessToken?: string;
+  /** One-use initiator proof, allowed only on password/iPhone request status, events and cancel. */
+  mobileLoginClaimant?: string;
   /**
    * Additional application headers for endpoints with a header-level
    * contract (currently Recovery Fence v1's Idempotency-Key). Authentication

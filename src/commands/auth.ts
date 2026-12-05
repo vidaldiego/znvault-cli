@@ -22,6 +22,7 @@ import {
   authenticationFingerprint,
   getConfig,
   mutateProfileAuthentication,
+  type Profile,
 } from '../lib/config.js';
 import {getRuntimeProfile, setRuntimeProfile} from '../lib/config/store.js';
 import { promptUsername, promptPassword, promptTotp, promptSelect } from '../lib/prompts.js';
@@ -62,6 +63,7 @@ interface LoginOptions {
   totp?: string;
   json?: boolean;
   web?: boolean;
+  iphone?: boolean;
   qr?: boolean;
   recover?: boolean;
   rememberIphone?: boolean;
@@ -138,6 +140,8 @@ export function registerAuthCommands(program: Command): void {
     .option('--password-file <path>', 'Read password from file (more secure than -p)')
     .option('-t, --totp <code>', 'TOTP code (if 2FA enabled)')
     .option('--web', 'Login via web browser (supports 2FA and passkeys)')
+    .addOption(new Option('--iphone', 'Use password and send an approval to all eligible iPhones')
+      .conflicts(['web', 'qr', 'recover', 'totp']))
     .addOption(new Option('--qr', 'Sign in by scanning a terminal QR with ZnVault Authenticator')
       .conflicts(['web', 'recover', 'username', 'password', 'passwordFile', 'totp', 'json']))
     .addOption(new Option('--remember-iphone', 'Allow this same iPhone to recover the CLI for 30 days (requires --qr)')
@@ -168,15 +172,16 @@ export function registerAuthCommands(program: Command): void {
 
       try {
         const ambientAuth = ['ZNVAULT_API_KEY', 'ZNVAULT_USERNAME', 'ZNVAULT_PASSWORD'].some(key => process.env[key] !== undefined);
-        if (!options.web && !options.qr && !options.recover && options.username === undefined &&
+        if (!options.web && !options.iphone && !options.qr && !options.recover && options.username === undefined &&
             options.password === undefined && options.passwordFile === undefined && options.totp === undefined &&
             !options.json && command.optsWithGlobals().json !== true && !['true', '1'].includes(process.env.CI ?? '') &&
             process.stdin.isTTY && process.stdout.isTTY && !ambientAuth && !getProfile(profileName)?.apiKey) {
           const method = await promptSelect('How do you want to sign in?', [
             {name: 'iPhone (scan QR; remember this CLI when available)', value: 'qr'},
             {name: 'Web browser', value: 'web'}, {name: 'Username and password', value: 'password'},
+            {name: 'Password and iPhone approval', value: 'iphone'},
           ]);
-          options.qr = method === 'qr';options.web = method === 'web';
+          options.qr = method === 'qr';options.web = method === 'web';options.iphone = method === 'iphone';
         }
         // Web-based login flow
         if (options.web || options.qr || options.recover) {
@@ -242,8 +247,8 @@ export function registerAuthCommands(program: Command): void {
         }
 
         // Standard interactive login
-        await retireStoredCliRecovery(profileName);
-        const snapshot = authenticationFingerprint(getProfile(profileName) ?? {...CONFIG_DEFAULTS});
+        if (!options.iphone) await retireStoredCliRecovery(profileName);
+        let snapshot = authenticationFingerprint(getProfile(profileName) ?? {...CONFIG_DEFAULTS});
         const origin = client.getBaseUrl(), pin = client.getTlsSpkiSha256(), insecure = getConfig().insecure;
         const username = options.username ?? await promptUsername();
 
@@ -264,17 +269,33 @@ export function registerAuthCommands(program: Command): void {
         // Only prompt for TOTP if not running in CI mode and credentials weren't provided via CLI
         const hasPasswordOption = options.password != null || options.passwordFile != null;
         const isNonInteractive = process.env.CI === 'true' || (options.username != null && hasPasswordOption);
-        const totp = options.totp ?? (isNonInteractive ? undefined : await promptTotp());
+        const totp = options.totp ?? (isNonInteractive || options.iphone ? undefined : await promptTotp());
 
         const spinner = output.spinner('Authenticating...').start();
 
+        const controller = new AbortController();
+        const interrupt = (): void => {controller.abort(new Error('Login cancelled.'));};
+        if (options.iphone) process.on('SIGINT',interrupt);
         try {
-          const response = await client.login(username, password, totp, current => {
+          const checkProfile = (current: Profile): void => {
             if (authenticationFingerprint(current) !== snapshot || client.getBaseUrl() !== origin ||
                 client.getTlsSpkiSha256() !== pin || getConfig().insecure !== insecure) {
               throw new Error('CLI profile changed while entering credentials. Start login again.');
             }
-          });
+          };
+          const response = options.iphone
+            ? await client.loginWithIPhone(username,password,{signal:controller.signal,onPending:pending => {
+              spinner.stop();
+              console.error(`Password login for ${JSON.stringify(username)} at ${new URL(origin).origin}.`);
+              console.error(`Approve in ZnVault Authenticator using ${pending.comparisonNumber}.`);
+              if (pending.pushStatus !== 'sent') console.error('Open Requests in Authenticator to find the pending approval.');
+            },beforeStart:async current => {
+              checkProfile(current);
+              const prepared = await retireStoredCliRecovery(profileName,snapshot);
+              if (!prepared) throw new Error('CLI profile changed. Start login again.');
+              snapshot = authenticationFingerprint(prepared);
+            }},checkProfile)
+            : await client.login(username,password,totp,checkProfile);
 
           spinner.succeed(`Login successful (profile: ${profileName})`);
 
@@ -303,7 +324,7 @@ export function registerAuthCommands(program: Command): void {
         } catch (err) {
           spinner.fail('Login failed');
           throw err;
-        }
+        } finally {if (options.iphone) process.removeListener('SIGINT',interrupt);}
       } catch (err) {
         output.error(err instanceof Error ? err.message : String(err));
         process.exit(1);

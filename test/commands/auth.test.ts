@@ -28,6 +28,7 @@ vi.mock('../../src/lib/prompts.js', () => ({
 
 vi.mock('../../src/lib/client.js', () => ({
   client: {
+    loginWithIPhone: vi.fn(),
     login: vi.fn().mockResolvedValue({
       accessToken: 'mock-token',
       refreshToken: 'mock-refresh',
@@ -138,6 +139,17 @@ describe('auth commands', () => {
   });
 
   describe('login', () => {
+    it('preserves the prior login and recovery when the iPhone flow cannot be admitted', async () => {
+      const recovery = await import('../../src/lib/cli-recovery.js');
+      const {client} = await import('../../src/lib/client.js');
+      const retire = vi.spyOn(recovery,'retireStoredCliRecovery').mockResolvedValue(undefined);
+      const exit = vi.spyOn(process,'exit').mockImplementation(() => {throw new Error('admission refused');});
+      vi.mocked(client.loginWithIPhone).mockRejectedValueOnce(new Error('Live iPhone approval is unavailable.'));
+      try {
+        await expect(program.parseAsync(['node','test','login','--iphone','-u','fixture'])).rejects.toThrow('admission refused');
+        expect(retire).not.toHaveBeenCalled();
+      } finally {retire.mockRestore();exit.mockRestore();}
+    });
     it('offers iPhone in bare interactive login without a remember activation command', async () => {
       const prompts = await import('../../src/lib/prompts.js'), presentation = await import('../../src/lib/qr-login-presentation.js');
       vi.mocked(prompts.promptSelect).mockResolvedValueOnce('qr');

@@ -44,11 +44,11 @@ export async function promptTotp(message = 'TOTP Code (if enabled)'): Promise<st
 /**
  * Prompt for confirmation
  */
-export async function promptConfirm(message: string, defaultValue = false): Promise<boolean> {
+export async function promptConfirm(message: string, defaultValue = false, signal?: AbortSignal): Promise<boolean> {
   return confirm({
     message,
     default: defaultValue,
-  });
+  }, signal ? {signal} : undefined);
 }
 
 /**

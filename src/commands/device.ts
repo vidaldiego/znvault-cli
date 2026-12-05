@@ -9,7 +9,10 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import { client } from '../lib/client.js';
-import { promptConfirm, promptInput } from '../lib/prompts.js';
+import { promptConfirm, promptInput, promptPassword } from '../lib/prompts.js';
+import {renderTerminalQr} from '../lib/qr-login-presentation.js';
+import {withApprovalSession} from '../lib/session-approval.js';
+import {enrollIPhone} from '../lib/iphone-pairing.js';
 import * as output from '../lib/output.js';
 import * as visual from '../lib/visual.js';
 import { createDebugLogger } from '../lib/debug.js';
@@ -166,7 +169,44 @@ function getCliVersion(): string {
 export function registerDeviceCommands(program: Command): void {
   const deviceCmd = program
     .command('device')
-    .description('Manage enrolled devices for device-based unsealing');
+    .description('Manage enrolled devices and pair iPhones');
+
+  deviceCmd.command('enroll-iphone')
+    .description('Pair an iPhone with ZnVault Authenticator for login and session approvals')
+    .option('-n, --name <name>', 'iPhone name')
+    .action(async (options: {name?: string}, command: Command) => {
+      if (!process.stdin.isTTY || !process.stdout.isTTY || command.optsWithGlobals().json === true) {
+        output.error('iPhone pairing requires an interactive terminal. For SSH, allocate one with ssh -t.');
+        process.exitCode = 1;
+        return;
+      }
+      const controller = new AbortController();
+      const interrupt = (): void => {controller.abort(new Error('Pairing cancelled.'));};
+      process.on('SIGINT', interrupt);
+      try {
+        await withApprovalSession(async session => {
+          const name = options.name ?? await promptInput('iPhone name', 'iPhone');
+          const password = await promptPassword('Vault password');
+          const totpCode = await promptPassword('Current six-digit TOTP code');
+          const result = await enrollIPhone(session,{name,password,totpCode,signal:controller.signal,
+            onQr: qr => {
+              const preamble = [`Vault ${session.origin}`, `Account ${JSON.stringify(session.account)}`,
+                'Scan this private QR in ZnVault Authenticator and compare the code. Ctrl+C cancels.'];
+              process.stdout.write(renderTerminalQr(qr,process.stdout.columns,process.stdout.rows,preamble));
+            },
+            compareCode: async (code,signal) => {
+              const confirmed = await promptConfirm(`Does Authenticator show ${code}?`,false,signal);
+              if (confirmed) output.info('Complete pairing in Authenticator with biometrics.');
+              return confirmed;
+            },
+          });
+          output.success(`iPhone paired (${result.deviceId}).`);
+        });
+      } catch (error) {
+        output.error(error instanceof Error ? error.message : 'iPhone pairing failed.');
+        process.exitCode = 1;
+      } finally {process.removeListener('SIGINT',interrupt);}
+    });
 
   // List devices
   deviceCmd

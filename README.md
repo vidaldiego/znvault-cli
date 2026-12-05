@@ -145,9 +145,35 @@ znvault health
 
 ### Login
 
-Run `znvault login` in a terminal to choose iPhone QR, browser or password.
+Run `znvault login` in a terminal to choose iPhone QR, browser, password, or password with iPhone approval.
 Explicit `--qr`, `--web` and supplied credentials keep their existing meaning;
 scripts and CI do not get a method picker.
+
+With ZnVault 1.91.0 or later, use a password and ask all eligible paired
+phones to approve a single login. Enter the number displayed by the terminal
+in ZnVault Authenticator. The first valid decision closes the request.
+
+```bash
+znvault --profile production login --iphone
+znvault --profile production unseal --iphone
+znvault --profile production user-sealed approve --iphone
+```
+
+Crypto unseal and additional User-Sealed approval also default to all eligible
+phones. Use `--iphone-device <id>` with either approval command to direct the
+request to one phone. Root unseal remains device-specific. Copy the iPhone ID
+from the enrollment confirmation or from iPhone management in the web console.
+
+To pair a phone, start from a signed-in human profile with TOTP enabled.
+The CLI prompts for a fresh password and TOTP, displays a private QR and asks
+you to compare the code shown in Authenticator. Complete the enrollment with
+biometrics on the iPhone. The same pairing supports password login MFA,
+crypto unseal and additional User-Sealed approval when the session is eligible.
+Passwordless QR sign-in requires the separate Device Login activation in Vault.
+
+```bash
+znvault --profile production device enroll-iphone --name 'New iPhone'
+```
 
 With ZnVault 1.81.2 or later and an already paired iPhone with device sign-in
 enabled, scan a terminal QR using **ZnVault Authenticator → Scan QR**, choose the

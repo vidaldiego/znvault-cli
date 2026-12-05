@@ -182,7 +182,7 @@ export function registerUnsealCommands(program: Command): void {
     .option('--otp', 'Force OTP unseal')
     .option('--device', 'Force device unseal')
     .option('--auto', 'Auto-unseal using stored TOTP secret (no prompts)')
-    .option('--iphone', 'Approve unseal with a paired iPhone')
+    .option('--iphone', 'Send crypto approval to all eligible iPhones')
     .option('--iphone-device <id>', 'Select a ready iPhone (requires --iphone)')
     .addOption(new Option('--scope <scope>', 'Unseal scope').choices(['crypto', 'root']))
     .option('--json', 'Output as JSON')

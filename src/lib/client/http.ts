@@ -6,6 +6,7 @@
  */
 
 import https from 'node:https';
+import {passwordIPhoneLogin, requireIPhoneLoginEvents, phoneCapability, phoneRequestId, type IPhonePasswordLoginOptions} from '../iphone-password-login.js';
 import {parseMobileWaitEvents, type MobileWaitEvent} from '../mobile-auth/mobile-auth-wait.js';
 import http from 'node:http';
 import { createHash, timingSafeEqual, X509Certificate } from 'node:crypto';
@@ -24,6 +25,7 @@ import {
   decodeRefreshJti,
   logPendingRefreshRecovery,
   getActiveProfileName,
+  getProfile,
   invalidateProfileCache,
   authenticationFingerprint,
   beginProfileAuthentication,
@@ -432,29 +434,54 @@ export class HttpClient {
    * Login with username and password
    */
   async login(username: string, password: string, totp?: string, beforeStart?: (current: Profile) => void): Promise<LoginResponse> {
+    return await this.authenticatePassword(beforeStart, async guard => await this.request<LoginResponse>({
+      method: 'POST', path: '/auth/login', body: {username,password,totpCode:totp},
+      skipAuth: true, skipAuthRefresh: true, sessionGuard: guard,
+    }));
+  }
+
+  async loginWithIPhone(username: string, password: string,
+    options: IPhonePasswordLoginOptions & {beforeStart?: (current: Profile) => Promise<void>},
+    beforeStart?: (current: Profile) => void): Promise<LoginResponse> {
+    const profileName = getActiveProfileName(), profile = getProfile(profileName);
+    const target = new URL(this.getBaseUrl()), pin = this.getTlsSpkiSha256();
+    if (!profile || this.getInsecure() || target.protocol !== 'https:' || target.href !== `${target.origin}/` ||
+        target.origin !== new URL(profile.url).origin || profile.apiKey || getApiKey()) {
+      throw new Error('iPhone login requires the HTTPS Vault of a human profile without an API key.');
+    }
+    const preflightGuard = this.authenticationGuard();
+    await requireIPhoneLoginEvents(this,preflightGuard,options.signal);
+    return await passwordIPhoneLogin(this,{...options,username,password,guard:preflightGuard,
+      completeLogin: async complete => {
+        preflightGuard();
+        options.signal?.throwIfAborted();
+        if (options.beforeStart) await options.beforeStart(profile);
+        options.signal?.throwIfAborted();
+        if (getActiveProfileName() !== profileName || new URL(this.getBaseUrl()).href !== target.href ||
+            this.getInsecure() || this.getTlsSpkiSha256() !== pin) throw new Error('CLI profile or Vault changed. Start login again.');
+        return await this.authenticatePassword(beforeStart,complete);
+      },
+    });
+  }
+
+  private async authenticatePassword(beforeStart: ((current: Profile) => void) | undefined,
+    authenticate: (guard: () => void) => Promise<LoginResponse>): Promise<LoginResponse> {
     const configuration = getConfig(), name = getActiveProfileName(), begun = beginProfileAuthentication(name, beforeStart);
     const guard = this.authenticationGuard(undefined, {...configuration, authGeneration: begun.authGeneration, cliRecovery: begun.cliRecovery});
     let stored = false;
     try {
-      const response = await this.request<LoginResponse>({
-      method: 'POST',
-      path: '/auth/login',
-      body: { username, password, totpCode: totp },
-      skipAuth: true,
-      skipAuthRefresh: true,
-      sessionGuard: guard,
-    });
-
-    storeCredentials({
-      accessToken: response.accessToken,
-      refreshToken: response.refreshToken,
-      expiresAt: Date.now() + response.expiresIn * 1000,
-      userId: response.user.id,
-      username: response.user.username,
-      role: response.user.role,
-      tenantId: response.user.tenantId,
-    }, () => {guard();});
-    stored = true;return response;
+      const response = await authenticate(guard);
+      storeCredentials({
+        accessToken: response.accessToken,
+        refreshToken: response.refreshToken,
+        expiresAt: Date.now() + response.expiresIn * 1000,
+        userId: response.user.id,
+        username: response.user.username,
+        role: response.user.role,
+        tenantId: response.user.tenantId,
+      }, guard);
+      stored = true;
+      return response;
     } finally {if (!stored) cancelProfileAuthentication(name, begun.authGeneration);}
   }
 
@@ -540,11 +567,11 @@ export class HttpClient {
   /** The same prepared authentication/TLS transport, with no refresh, redirects or recovery replay. */
   async *openEventStream(path: string, body: unknown, options: {
     signal: AbortSignal; skipAuth?: boolean; sessionGuard?: RequestOptions['sessionGuard'];
-    headers?: Readonly<Record<string, string>>;
+    headers?: Readonly<Record<string, string>>; requestId?: string; mobileLoginClaimant?: string;
   }): AsyncGenerator<MobileWaitEvent> {
     const guard = this.authenticationGuard(options.sessionGuard);
     guard();options.signal.throwIfAborted();
-    const requestId = (body as {requestId?: unknown} | null)?.requestId;
+    const requestId = options.requestId ?? (body as {requestId?: unknown} | null)?.requestId;
     if (typeof requestId !== 'string' || !requestId) throw new Error('MOBILE_AUTH_EVENTS_INVALID');
     const response = await this.prepareRequest<http.IncomingMessage>({method:'POST',path,body,...options,
       sessionGuard: guard,skipAuthRefresh:true,_eventStream:true});
@@ -614,6 +641,14 @@ export class HttpClient {
     // deadlines. Access-token expiry alone does not discard a continuity proof.
     if (options.skipAuth && options._refreshAccessToken) {
       headers.Authorization = `Bearer ${options._refreshAccessToken}`;
+    }
+
+    if (options.mobileLoginClaimant !== undefined) {
+      const path = /^\/auth\/mfa\/iphone\/requests\/([a-f0-9-]+)(\/events)?$/.exec(options.path);
+      const allowedMethod = path?.[2] ? options.method === 'POST' && options._eventStream : options.method === 'GET' || options.method === 'DELETE';
+      if (!options.skipAuth || this.invocationContext || !path?.[1] || !phoneRequestId.test(path[1]) || !allowedMethod ||
+          !phoneCapability.test(options.mobileLoginClaimant)) throw new Error('Invalid iPhone login capability transport.');
+      headers.Authorization = `Bearer ${options.mobileLoginClaimant}`;
     }
 
     if (options.headers) {
