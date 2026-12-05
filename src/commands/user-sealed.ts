@@ -29,7 +29,7 @@ const guidance: Record<string, string> = {
   SESSION_APPROVAL_CONTEXT_CHANGED: 'The profile, Vault or login changed. Start a new approval in the intended profile.',
   SESSION_APPROVAL_METHOD_REQUIRED: 'Choose exactly one method: --iphone or --otp. Use --otp-stdin for automation input.',
   SESSION_APPROVAL_OTP_STDIN_REQUIRED: 'Interactive OTP requires a terminal. Pipe one six-digit code with --otp-stdin.',
-  SESSION_APPROVAL_SELECT_IPHONE: 'More than one iPhone is ready. Select one with --iphone-device <id>.',
+  SESSION_APPROVAL_SELECT_IPHONE: 'Root unseal requires one iPhone. Select it with --iphone-device <id>.',
   SESSION_APPROVAL_OUTCOME_UNKNOWN: 'The response was lost. Check status before starting another approval.',
 };
 
@@ -63,6 +63,7 @@ export async function runIPhoneApproval(kind: ApprovalKind, options: ApprovalOpt
       onPending: value => {
         console.error(`Approve ${kind === 'unseal' ? `${options.scope ?? 'crypto'} unseal` : 'User-Sealed access'} for ${JSON.stringify(value.account)} at ${value.origin}.`);
         console.error(`Approve on your iPhone; if an older app requests a number, use ${value.comparisonNumber}. Expires ${new Date(value.expiresAt * 1000).toISOString()}.`);
+        if (value.pushStatus !== 'sent') console.error('Open Requests in Authenticator to find the pending approval.');
       },
     }));
     displayResult(result, options.json);
@@ -72,8 +73,8 @@ export async function runIPhoneApproval(kind: ApprovalKind, options: ApprovalOpt
 export function registerUserSealedCommands(program: Command): void {
   const command = program.command('user-sealed').description('Manage the additional approval window in this HUMAN session');
   command.command('approve').description('Approve User-Sealed access for 15 minutes; the primary key must already be available')
-    .option('--iphone', 'Approve with a paired iPhone')
-    .option('--iphone-device <id>', 'Select a ready iPhone')
+    .option('--iphone', 'Send approval to all eligible iPhones')
+    .option('--iphone-device <id>', 'Send approval only to this iPhone')
     .option('--otp', 'Prompt for the current TOTP code; never use a stored seed')
     .option('--otp-stdin', 'Read one six-digit TOTP code from stdin explicitly')
     .option('--json', 'Output one JSON result; iPhone instructions go to stderr')

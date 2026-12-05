@@ -25,7 +25,7 @@ export interface ApprovalSession {
   origin: string;
   account: string;
   check: (candidateAccessToken?: string) => void;
-  openEvents: (path: string, body: unknown, signal: AbortSignal) => AsyncIterable<MobileWaitEvent>;
+  openEvents: (path: string, body: unknown, signal: AbortSignal, requestId?: string) => AsyncIterable<MobileWaitEvent>;
   request: <T>(method: RequestOptions['method'], path: string, body?: unknown, signal?: AbortSignal) => Promise<T>;
 }
 
@@ -82,8 +82,8 @@ export async function withApprovalSession<T>(operation: (session: ApprovalSessio
     const session: ApprovalSession = {
       profileName, origin, account: `${profile.credentials.tenantId ?? 'system'}/${profile.credentials.username}`,
       check,
-      openEvents: (path, body, signal) => {
-        check();return peer.openEventStream(path, body, {signal,sessionGuard:check,headers:{'User-Agent':`znvault-cli/${getVersion()}`}});
+      openEvents: (path, body, signal, requestId) => {
+        check();return peer.openEventStream(path, body, {signal,requestId,sessionGuard:check,headers:{'User-Agent':`znvault-cli/${getVersion()}`}});
       },
       request: async <R>(method: RequestOptions['method'], path: string, body?: unknown, signal?: AbortSignal): Promise<R> => {
         check();
@@ -155,26 +155,30 @@ export interface IPhoneApprovalOptions {
   deviceId?: string;
   scope?: UnsealScope;
   signal?: AbortSignal;
-  onPending?: (value: {account: string; origin: string; comparisonNumber: string; expiresAt: number}) => void;
+  onPending?: (value: {account: string; origin: string; comparisonNumber: string; expiresAt: number; pushStatus?: string}) => void;
 }
 
 export async function approveWithIPhone(session: ApprovalSession, kind: ApprovalKind, options: IPhoneApprovalOptions): Promise<ApprovalResult> {
   await requirePrimaryKey(session, kind);
   const protocol = await session.request<{waitEvents?:{version:number;enabled:boolean}}>('GET','/auth/mfa/iphone/protocol',undefined,options.signal);
   if (protocol.waitEvents?.version !== 1 || !protocol.waitEvents.enabled) fail('SESSION_APPROVAL_EVENTS_UNAVAILABLE: explicitly retry or use TOTP.');
-  const {devices} = await session.request<{devices: Array<{id: string; ready: boolean; state: string}>}>('GET', '/auth/mfa/iphone/devices', undefined, options.signal);
-  const ready = devices.filter(device => device.ready && device.state === 'active');
-  const device = options.deviceId ? ready.find(item => item.id === options.deviceId) : ready.length === 1 ? ready[0] : undefined;
-  if (!device) fail(ready.length > 1 ? 'SESSION_APPROVAL_SELECT_IPHONE: use --iphone-device <id>' : 'SESSION_APPROVAL_IPHONE_NOT_READY');
   const base = kind === 'unseal' ? '/v1/auth/unseal/iphone' : '/v1/user-sealed/approval/iphone';
   const scope = options.scope ?? 'crypto';
-  const pending = await session.request<{requestId: string; claimant: string; comparisonNumber: string; expiresAt: number}>(
-    'POST', `${base}/start`, {deviceId: device.id, ...(kind === 'unseal' ? {scope} : {})}, options.signal);
+  let deviceId = options.deviceId;
+  if (kind === 'unseal' && scope === 'root' && deviceId === undefined) {
+    const {devices} = await session.request<{devices: Array<{id: string; ready: boolean; state: string}>}>(
+      'GET', '/auth/mfa/iphone/devices', undefined, options.signal);
+    const ready = devices.filter(device => device.ready && device.state === 'active');
+    if (ready.length > 1) fail('SESSION_APPROVAL_SELECT_IPHONE: use --iphone-device <id>');
+    deviceId = ready[0]?.id ?? fail('SESSION_APPROVAL_IPHONE_NOT_READY');
+  }
+  const pending = await session.request<{requestId: string; claimant: string; comparisonNumber: string; expiresAt: number; pushStatus?: string}>(
+    'POST', `${base}/start`, {...(deviceId === undefined ? {} : {deviceId}), ...(kind === 'unseal' ? {scope} : {})}, options.signal);
   const body = {requestId: pending.requestId, claimant: pending.claimant}; // Memory only, never returned to output.
   let completed = false;
   try {
     if (!/^\d{2}$/.test(pending.comparisonNumber) || !Number.isFinite(pending.expiresAt)) fail('SESSION_APPROVAL_INVALID_CHALLENGE');
-    options.onPending?.({account: session.account, origin: session.origin, comparisonNumber: pending.comparisonNumber, expiresAt: pending.expiresAt});
+    options.onPending?.({account: session.account, origin: session.origin, comparisonNumber: pending.comparisonNumber, expiresAt: pending.expiresAt, pushStatus: pending.pushStatus});
     for await (const value of observeMobileStatus({requestId:pending.requestId,expiresAt:pending.expiresAt*1000,
       signal:options.signal ?? new AbortController().signal,
       openEvents:(afterRevision,signal)=>session.openEvents(`${base}/events`,{...body,...(afterRevision === undefined ? {} : {afterRevision})},signal),

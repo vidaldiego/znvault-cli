@@ -14,9 +14,10 @@ const window={required:true,approved:true,method:'iphone',expiresAt:new Date(Dat
 interface Sent {hostname:string;path:string;body:Record<string,unknown>;authorization:string|undefined;apiKey?:string}
 vi.mock('../../src/lib/client/refresh-lock.js',()=>({computeLockKey:()=> 'synthetic-lock',acquireRefreshLock:async()=>null}));
 let sent:Sent[],unlocked=true,approved=true,lost=false,unauthorized=false,rejectPath='',approvalDenied=false,htmlFailure=false;
+let twoPhones:boolean;
 let onRequest:(request:Sent)=>void;
 beforeEach(()=>{
-  sent=[];unlocked=true;approved=true;lost=false;unauthorized=false;rejectPath='';approvalDenied=false;htmlFailure=false;onRequest=()=>{};
+  twoPhones=false;sent=[];unlocked=true;approved=true;lost=false;unauthorized=false;rejectPath='';approvalDenied=false;htmlFailure=false;onRequest=()=>{};
   store.set('profiles',{a:profile('a'),b:profile('b')});store.set('activeProfile','a');setRuntimeProfile(null);invalidateAllProfileCaches();
   for(const key of ['ZNVAULT_API_KEY','ZNVAULT_USERNAME','ZNVAULT_PASSWORD','ZNVAULT_URL','ZNVAULT_PROFILE'])vi.stubEnv(key,undefined);
   vi.spyOn(https,'request').mockImplementation((options,callback)=>{
@@ -29,7 +30,7 @@ beforeEach(()=>{
       let body:unknown={};
       if(request.path==='/auth/mfa/iphone/protocol')body={waitEvents:{version:1,enabled:true}};
       else if(request.path==='/auth/refresh')body={accessToken:token().replace('.fixture','.successor'),refreshToken:'public-refresh-successor',expiresIn:3600};
-      else if(request.path==='/auth/mfa/iphone/devices')body={devices:[{id:'phone-a',name:'Public fixture phone',ready:true,state:'active'}]};
+      else if(request.path==='/auth/mfa/iphone/devices')body={devices:[{id:'phone-a',name:'Public fixture phone',ready:true,state:'active'},...(twoPhones?[{id:'phone-b',name:'Public fixture phone',ready:true,state:'active'}]:[])]};
       else if(request.path.endsWith('/start'))body={requestId:'request-a',claimant:'public-synthetic-claimant',comparisonNumber:'42',expiresAt:Math.floor(Date.now()/1000)+120,pushStatus:'sent'};
       else if(request.path.endsWith('/iphone/status'))body={state:'approved'};
       else if(request.path==='/v1/user-sealed/status')body={unlocked,method:'password',approval:{...window,approved}};
@@ -51,6 +52,20 @@ beforeEach(()=>{
 afterEach(()=>{vi.restoreAllMocks();vi.unstubAllEnvs();setRuntimeProfile(null);invalidateAllProfileCaches();});
 
 describe('session approval binds the named profile, actor and refresh family',()=>{
+  it.each([['unseal',{scope:'crypto'}],['user-sealed',{}]] as const)('starts one group for %s with two eligible phones',async(kind,body)=>{
+    twoPhones=true;
+    await withApprovalSession(session=>approveWithIPhone(session,kind,{}));
+    expect(sent.filter(request=>request.path.endsWith('/start')).map(request=>request.body)).toEqual([body]);
+    expect(sent.filter(request=>request.path.endsWith('/complete'))).toHaveLength(1);
+  });
+  it('keeps root device-specific when two phones are eligible',async()=>{
+    twoPhones=true;
+    await expect(withApprovalSession(session=>approveWithIPhone(session,'unseal',{scope:'root'}))).rejects.toThrow('SESSION_APPROVAL_SELECT_IPHONE');
+    expect(sent.filter(request=>request.path.endsWith('/start'))).toHaveLength(0);
+    await withApprovalSession(session=>approveWithIPhone(session,'unseal',{scope:'root',deviceId:'phone-b'}));
+    expect(sent.filter(request=>request.path.endsWith('/start')).map(request=>request.body)).toEqual([{scope:'root',deviceId:'phone-b'}]);
+  });
+
   it('reports missing login separately from human-session eligibility without contacting Vault',async()=>{
     const profiles=store.get('profiles');delete profiles.a.credentials;store.set('profiles',profiles);invalidateAllProfileCaches();
     await expect(withApprovalSession(async session=>await getApprovalStatus(session,'user-sealed')))

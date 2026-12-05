@@ -5,6 +5,17 @@ All notable changes to the ZnVault CLI will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.0.0] - 2026-12-05
+
+### Added
+
+- Pair an iPhone from `znvault device enroll-iphone` using the Vault pairing QR, code comparison, and Authenticator biometrics.
+- Send one approval to all eligible iPhones from `znvault login --iphone` and complete the password login after the first valid approval. Preserve the prior session and recovery binding until the new request is approved.
+
+### Changed
+
+- `unseal --iphone` for crypto and `user-sealed approve --iphone` send a grouped request by default. This default requires Vault 1.91.0 or later. To direct an approval to one phone, use `--iphone-device <id>`. Root unseal uses one selected phone.
+
 ## [7.2.1] - 2026-11-20
 
 ### Fixed
