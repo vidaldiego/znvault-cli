@@ -1,7 +1,7 @@
 import https from 'node:https';
 import {EventEmitter} from 'node:events';
 import {randomBytes, randomUUID} from 'node:crypto';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {type MockInstance, afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {store, setRuntimeProfile, getProfile, invalidateAllProfileCaches} from '../../src/lib/config.js';
 import * as httpModule from '../../src/lib/client/http.js';
 import {terminalCliRecovery} from '../../src/lib/qr-login-presentation.js';
@@ -15,29 +15,39 @@ vi.mock('../../src/lib/phone-consent.js', async importOriginal => ({
   confirmPhoneRequest: vi.fn(async () => {}),
 }));
 
-const configure = (present = terminalCliRecovery) => httpModule.configureAutomaticRecovery?.({present});
+const configure = (present = terminalCliRecovery): void => { httpModule.configureAutomaticRecovery({present}); };
 let paths: string[], outcome: number, refreshStatus: number, pending: boolean;
 let replace: (() => void) | undefined;
 let recoveredExpiresIn: number;
 let recoveryStatus: number;
 let refreshMessage: string;
+let beforeStatus: (() => void) | undefined;
+let stderr: MockInstance<typeof process.stderr.write>;
 beforeEach(() => {
+  stderr = vi.spyOn(process.stderr,'write').mockImplementation((...args) => {const callback=args.at(-1);if(typeof callback==='function') callback();return true;});
+
   for (const key of ['ZNVAULT_URL','ZNVAULT_API_KEY','ZNVAULT_USERNAME','ZNVAULT_PASSWORD','ZNVAULT_LOCAL']) vi.stubEnv(key, undefined);
+  beforeStatus=undefined;
   paths=[];outcome=200;refreshStatus=401;pending=false;replace=undefined;recoveredExpiresIn=900;recoveryStatus=200;refreshMessage='fixture auth error';
   const grant={state:'active',grantId:randomUUID(),credential:randomBytes(32).toString('base64url'),origin:'https://vault.example.test',installationId:randomUUID(),expiresAtSec:Math.floor(Date.now()/1000)+2592000};
   store.set('profiles',{remembered:{url:grant.origin,insecure:false,timeout:1000,authGeneration:randomUUID(),cliRecovery:grant}});
   setRuntimeProfile('remembered');invalidateAllProfileCaches();
-  vi.spyOn(process.stderr,'write').mockImplementation((...args) => {const callback=args.at(-1);if(typeof callback==='function') callback();return true;});
+  let challengeExpiresAt: number;
   vi.spyOn(https,'request').mockImplementation((options, callback) => {
     const o=options as https.RequestOptions, path=String(o.path);paths.push(path);
     const req=new EventEmitter() as EventEmitter & {write:()=>void;end:()=>void;destroy:()=>void};
-    req.write=()=>{};req.destroy=()=>{};req.end=()=>queueMicrotask(()=>{
+    req.write=()=>{};req.destroy=()=>{};req.end=()=>{ queueMicrotask(()=>{
       const grant=getProfile('remembered')!.cliRecovery!;
       let status=200, body:unknown={value:'original-data'};
       if(path==='/auth/login') body={accessToken:'environment-access',refreshToken:'environment-refresh',expiresIn:900,user:{id:'human',username:'human',role:'user',tenantId:'tenant'}};
       else if(path==='/auth/mfa/iphone/protocol') body={protocolVersion:3,waitEvents:{version:1,enabled:true},origin:grant.origin,installationId:grant.installationId,cliRecovery:{version:1,enabled:true}};
-      else if(path.endsWith('/start')) body={requestId:'11111111-1111-4111-8111-111111111111',claimant:randomBytes(32).toString('base64url'),comparisonNumber:'42',expiresAt:Math.floor(Date.now()/1000)+120};
-      else if(path.endsWith('/status')) body={state:pending?'pending':'approved',expiresAt:Math.floor(Date.now()/1000)+120};
+      else if(path.endsWith('/start')) {
+        challengeExpiresAt = Math.floor(Date.now()/1000)+120;
+        body={requestId:'11111111-1111-4111-8111-111111111111',claimant:randomBytes(32).toString('base64url'),comparisonNumber:'42',expiresAt:challengeExpiresAt};
+      } else if(path.endsWith('/status')) {
+        beforeStatus?.();
+        body={state:pending?'pending':'approved',expiresAt:challengeExpiresAt};
+      }
       else if(path.endsWith('/complete')) {body={accessToken:'recovered-access',refreshToken:'recovered-refresh',expiresIn:recoveredExpiresIn,userSealedUnlocked:false,user:{id:'human',username:'human',role:'user',tenantId:'tenant'}};replace?.();}
       else if(path==='/auth/refresh') {status=refreshStatus;body=refreshStatus===200?{accessToken:'renewed-access',refreshToken:'renewed-refresh',expiresIn:900}:{error:'rejected',code:'FIXTURE_AUTH',message:refreshMessage};}
       else if(path.startsWith('/v1/')) {status=outcome;body=outcome===200?body:{error:'rejected'};}
@@ -45,7 +55,7 @@ beforeEach(() => {
       const res=Object.assign(new EventEmitter(),{statusCode:status,headers:status===429?{'retry-after':'47'}:{}});
       if(path.endsWith('/events'))Object.assign(res,{headers:{'content-type':'text/event-stream'},destroy:()=>{},[Symbol.asyncIterator]:async function*(){yield Buffer.from('event: changed\nid: 1\ndata: '+JSON.stringify({version:1,requestId:'11111111-1111-4111-8111-111111111111',revision:'1'})+'\n\n');}});
       (callback as (res:unknown)=>void)(res);res.emit('data',JSON.stringify(body));res.emit('end');
-    });return req as unknown as ReturnType<typeof https.request>;
+    }); };return req as unknown as ReturnType<typeof https.request>;
   });
 });
 afterEach(()=>{httpModule.configureAutomaticRecovery?.(null);vi.useRealTimers();vi.restoreAllMocks();vi.unstubAllEnvs();setRuntimeProfile(null);invalidateAllProfileCaches();});
@@ -65,6 +75,8 @@ describe('ordinary HTTP automatic iPhone recovery',()=>{
   });
   it('requires a new decision on retry and never sends after refusal',async()=>{
     configure();
+    vi.useFakeTimers({toFake:['Date']});
+    beforeStatus = () => {vi.setSystemTime(Date.now()+1000);};
     vi.mocked(confirmPhoneRequest).mockRejectedValueOnce(new Error('refused'));
     const peer = new httpModule.HttpClient();
     await expect(peer.get('/v1/fixture')).rejects.toThrow();
@@ -77,7 +89,7 @@ describe('ordinary HTTP automatic iPhone recovery',()=>{
     configure();const stdout=vi.spyOn(process.stdout,'write').mockImplementation(()=>true);
     expect(await new httpModule.HttpClient().post('/v1/fixture',{value:1})).toEqual({value:'original-data'});
     expect(paths.filter(x=>x.endsWith('/start'))).toHaveLength(1);expect(paths.filter(x=>x==='/v1/fixture')).toHaveLength(1);
-    expect(stdout).not.toHaveBeenCalled();expect(vi.mocked(process.stderr.write).mock.calls.map(x=>String(x[0])).join('')).toContain('42');
+    expect(stdout).not.toHaveBeenCalled();expect(stderr.mock.calls.map(x=>String(x[0])).join('')).toContain('42');
   });
   it('uses a newly recovered short-lived token once instead of immediately refreshing it',async()=>{
     configure();recoveredExpiresIn=60;
@@ -165,7 +177,7 @@ describe('ordinary HTTP automatic iPhone recovery',()=>{
   it('cancels pending approval without late tokens or signal-listener leaks',async()=>{
     const controller=new AbortController(), before=[process.listenerCount('SIGINT'),process.listenerCount('SIGTERM')];
     pending=true;configure();
-    vi.mocked(process.stderr.write).mockImplementation((...args)=>{const callback=args.at(-1);if(typeof callback==='function') callback();controller.abort();return true;});
+    stderr.mockImplementation((...args)=>{const callback=args.at(-1);if(typeof callback==='function') callback();controller.abort();return true;});
     await expect(new httpModule.HttpClient().request({method:'GET',path:'/v1/fixture',signal:controller.signal})).rejects.toThrow();
     // Let the owner finish cancellation and release its lock.
     await new Promise(resolve=>setTimeout(resolve,20));
@@ -177,7 +189,7 @@ describe('ordinary HTTP automatic iPhone recovery',()=>{
     vi.useFakeTimers();
     let started!:()=>void;
     const ready=new Promise<void>(resolve=>{started=resolve;});
-    configure(async(_peer,signal)=>{started();await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));return {success:false,error:'cancelled'};});
+    configure(async(_peer,signal)=>{started();await new Promise<void>(resolve=>{ signal.addEventListener('abort',()=>{ resolve(); },{once:true}); });return {success:false,error:'cancelled'};});
     const operation=new httpModule.HttpClient().get('/v1/fixture');void operation.catch(()=>{});
     await ready;await vi.advanceTimersByTimeAsync(120000);
     await expect(operation).rejects.toThrow(/expired|cancelled/);expect(paths).toEqual([]);
