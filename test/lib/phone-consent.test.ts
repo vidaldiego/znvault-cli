@@ -2,8 +2,14 @@ import { EventEmitter } from 'node:events';
 import { createInterface } from 'node:readline/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { confirmPhoneRequest, phoneAction, requirePhoneTerminal } from '../../src/lib/phone-consent.js';
+import { spinner } from '../../src/lib/output.js';
 import { resetOutputMode, setQuietMode } from '../../src/lib/output-mode.js';
 
+vi.mock('ora', () => ({default: () => ({
+  isSpinning: false,
+  start() { this.isSpinning = true; return this; },
+  stop() { this.isSpinning = false; return this; },
+})}));
 vi.mock('node:readline/promises', () => ({createInterface: vi.fn()}));
 
 describe('phone challenge boundaries', () => {
@@ -59,6 +65,17 @@ describe('interactive consent admission', () => {
     vi.stubEnv('CI', undefined);
     setQuietMode(true);
     expect(requirePhoneTerminal).toThrow(/interactive confirmation/);
+  });
+  it('releases the terminal before reading a decision and leaves the prompt visible', async () => {
+    const progress = spinner('Authenticating').start();
+    expect(progress.isSpinning).toBe(true);
+    const prompt = Object.assign(new EventEmitter(), {
+      question: async () => { expect(progress.isSpinning).toBe(false); return 'yes'; },
+      close: vi.fn(),
+    });
+    vi.mocked(createInterface).mockReturnValueOnce(prompt as never);
+    await confirmPhoneRequest('sign in', 'https://vault.example.test');
+    expect(progress.isSpinning).toBe(false);
   });
   it.each(['', 'no', 'y', 'yes', 'YES'])('checks the exact reply %j and always closes the prompt', async reply => {
     const prompt = Object.assign(new EventEmitter(), {question: vi.fn().mockResolvedValue(reply), close: vi.fn()});

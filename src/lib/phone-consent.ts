@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline/promises';
+import { stopSpinnersForPrompt } from './output.js';
 import { isQuietMode, isTuiMode } from './output-mode.js';
 import type { RequestOptions } from './client/types.js';
 
@@ -27,6 +28,7 @@ export function requirePhoneTerminal(): void {
 export async function confirmPhoneRequest(action: string, origin: string, signal?: AbortSignal): Promise<void> {
   requirePhoneTerminal();
   signal?.throwIfAborted();
+  stopSpinnersForPrompt();
   const prompt = createInterface({ input: process.stdin, output: process.stderr, terminal: true });
   const cancelled = new AbortController();
   const stop = (): void => { cancelled.abort(); };
