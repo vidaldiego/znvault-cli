@@ -6,6 +6,7 @@
  */
 
 import https from 'node:https';
+import { confirmPhoneRequest, phoneAction, requirePhoneTerminal } from '../phone-consent.js';
 import {passwordIPhoneLogin, requireIPhoneLoginEvents, phoneCapability, phoneRequestId, type IPhonePasswordLoginOptions} from '../iphone-password-login.js';
 import {parseMobileWaitEvents, type MobileWaitEvent} from '../mobile-auth/mobile-auth-wait.js';
 import http from 'node:http';
@@ -490,6 +491,14 @@ export class HttpClient {
    */
   async request<T>(options: RequestOptions): Promise<T> {
     options.signal?.throwIfAborted();options.sessionGuard?.();
+    const action = phoneAction(options);
+    if (action) {
+      const current = this.authenticationGuard(options.sessionGuard);
+      current();
+      await confirmPhoneRequest(action, this.getBaseUrl(), options.signal);
+      options.signal?.throwIfAborted();
+      current();
+    }
     if (this.invocationContext) {
       try {
         this.invocationContext.assertCurrent();
@@ -511,6 +520,7 @@ export class HttpClient {
     let guard = eligible() ? this.authenticationGuard(options.sessionGuard) : options.sessionGuard;
     const recover = async (): Promise<void> => {
       guard?.();options.signal?.throwIfAborted();
+      requirePhoneTerminal();
       recovery.attempted = true;
       const origin = this.getBaseUrl(), pin = this.getTlsSpkiSha256(), insecure = this.resolveInsecure();
       const policy = automaticRecovery;

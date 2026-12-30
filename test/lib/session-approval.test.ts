@@ -1,4 +1,10 @@
 import https from 'node:https';
+import {confirmPhoneRequest} from '../../src/lib/phone-consent.js';
+
+vi.mock('../../src/lib/phone-consent.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/lib/phone-consent.js')>(),
+  confirmPhoneRequest: vi.fn(async () => {}),
+}));
 import {EventEmitter} from 'node:events';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {store,setRuntimeProfile,invalidateAllProfileCaches,getActiveProfileName} from '../../src/lib/config.js';
@@ -52,6 +58,11 @@ beforeEach(()=>{
 afterEach(()=>{vi.restoreAllMocks();vi.unstubAllEnvs();setRuntimeProfile(null);invalidateAllProfileCaches();});
 
 describe('session approval binds the named profile, actor and refresh family',()=>{
+  it('does not send an approval if the operator declines the terminal prompt', async () => {
+    vi.mocked(confirmPhoneRequest).mockRejectedValueOnce(new Error('Cancelled'));
+    await expect(withApprovalSession(session => approveWithIPhone(session,'user-sealed',{}))).rejects.toThrow('Cancelled');
+    expect(sent.some(request => request.path.endsWith('/start'))).toBe(false);
+  });
   it.each([['unseal',{scope:'crypto'}],['user-sealed',{}]] as const)('starts one group for %s with two eligible phones',async(kind,body)=>{
     twoPhones=true;
     await withApprovalSession(session=>approveWithIPhone(session,kind,{}));

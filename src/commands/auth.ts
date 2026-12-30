@@ -4,6 +4,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import React from 'react';
 import { render } from 'ink';
 import { client } from '../lib/client.js';
+import { requirePhoneTerminal } from '../lib/phone-consent.js';
 import {
   getCredentials,
   clearCredentials,
@@ -182,6 +183,10 @@ export function registerAuthCommands(program: Command): void {
             {name: 'Password and iPhone approval', value: 'iphone'},
           ]);
           options.qr = method === 'qr';options.web = method === 'web';options.iphone = method === 'iphone';
+        }
+        if (options.recover || options.iphone) {
+          if (options.json) throw new Error('iPhone approval requires interactive confirmation without --json.');
+          requirePhoneTerminal();
         }
         // Web-based login flow
         if (options.web || options.qr || options.recover) {

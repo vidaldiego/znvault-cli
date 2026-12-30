@@ -639,6 +639,14 @@ interface NoopSpinner {
   isSpinning: boolean;
 }
 
+// Ora owns stdin and redraws stderr while spinning. Release both for the
+// operator, and leave the final success/failure message to the caller.
+const runningSpinners = new Set<Ora>();
+
+export function stopSpinnersForPrompt(): void {
+  for (const indicator of runningSpinners) indicator.stop();
+}
+
 /**
  * Create a spinner that is suppressed in quiet mode.
  * Returns a real ora spinner normally, or a no-op when --quiet is active.
@@ -657,7 +665,19 @@ export function spinner(text: string): Ora | NoopSpinner {
     };
     return noop;
   }
-  return ora(text);
+  const indicator = ora(text);
+  const start = indicator.start.bind(indicator);
+  const stop = indicator.stop.bind(indicator);
+  indicator.start = (message?: string) => {
+    start(message);
+    if (indicator.isSpinning) runningSpinners.add(indicator);
+    return indicator;
+  };
+  indicator.stop = () => {
+    runningSpinners.delete(indicator);
+    return stop();
+  };
+  return indicator;
 }
 
 // Re-export mode detection for convenience

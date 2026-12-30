@@ -40,9 +40,9 @@ beforeEach(async()=>{
   writeFileSync(join(scratch,'config.json'),JSON.stringify({activeProfile:'fixture',profiles:{fixture:{url:origin,insecure:true,timeout:2000,authGeneration:randomUUID(),cliRecovery:grant}},plugins:[]}),{mode:0o600});
 });
 afterEach(async()=>{server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));});
-async function run(flags:string[],closed=false):Promise<{code:number|null;stdout:string;stderr:string}> {
-  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('ZNVAULT_')&&key!=='DATABASE_URL'));
-  const child=spawn(process.execPath,[join(root,'dist/index.js'),'--no-plugins','--quiet','secret','decrypt',id,...flags],{
+async function run(flags:string[],closed=false,command=['secret','decrypt',id]):Promise<{code:number|null;stdout:string;stderr:string}> {
+  const env={HOME:scratch,PATH:process.env.PATH};
+  const child=spawn(process.execPath,[join(root,'dist/index.js'),'--no-plugins','--quiet',...command,...flags],{
     env:{...env,CI:'1',ZNVAULT_CONFIG_DIR:scratch,ZNVAULT_NO_PLUGINS:'1',ZNVAULT_NO_UPDATE_CHECK:'1'},stdio:['pipe','pipe','pipe']});
   let stdout='',stderr='';child.stdout.on('data',chunk=>{stdout+=String(chunk);});child.stderr.on('data',chunk=>{stderr+=String(chunk);});
   if(closed)child.stdin.end();
@@ -51,11 +51,28 @@ async function run(flags:string[],closed=false):Promise<{code:number|null;stdout
   try {return await new Promise((done,reject)=>{child.on('error',reject);child.on('close',code=>done({code,stdout,stderr}));});}
   finally {clearTimeout(timer);child.stdin.destroy();}
 }
-it.each([{flag:'--raw',closed:false},{flag:'--json',closed:false},{flag:'--raw',closed:true},{flag:'--json',closed:true}])('preserves piped $flag output with quiet/CI (stdin closed=$closed)',async ({flag,closed})=>{
-  const result=await run([flag],closed);expect(result.code).toBe(0);
-  if(flag==='--raw') expect(result.stdout).toBe(raw);else expect(JSON.parse(result.stdout)).toEqual({data:{value:raw}});
-  expect(result.stderr).toContain('Choose 42');expect(result.stdout).not.toContain('Recover CLI');
-  expect(paths.filter(x=>x.endsWith('/start'))).toHaveLength(1);expect(paths.filter(x=>x.endsWith('/decrypt'))).toHaveLength(1);
-  const saved=JSON.parse(readFileSync(join(scratch,'config.json'),'utf8')).profiles.fixture.cliRecovery;
-  expect(saved).toEqual(grant);
+it.each([{flag:'--raw',closed:false},{flag:'--json',closed:false},{flag:'--raw',closed:true},{flag:'--json',closed:true}])('blocks unattended $flag with quiet/CI (stdin closed=$closed)', async ({flag,closed})=>{
+  const result=await run([flag],closed);
+  expect(result.code).toBe(1);
+  expect(result.stderr + result.stdout).toMatch(/interactive confirmation/);
+  expect(result.stderr + result.stdout).not.toContain('Choose 42');
+  expect(paths).toEqual([]);
+  expect(JSON.parse(readFileSync(join(scratch,'config.json'),'utf8')).profiles.fixture.cliRecovery).toEqual(grant);
+},20000);
+it.each(['--recover', '--iphone'])('blocks explicit login %s without a terminal',async flag=>{
+  const result=await run([flag],true,['login']);
+  expect(result.code).toBe(1);
+  expect(result.stderr+result.stdout).toMatch(/interactive confirmation/);
+  expect(paths).toEqual([]);
+},20000);
+it('permits unattended output with valid credentials',async()=>{
+  const config=JSON.parse(readFileSync(join(scratch,'config.json'),'utf8'));
+  config.profiles.fixture.credentials={accessToken:'synthetic-access',refreshToken:'synthetic-refresh',
+    expiresAt:Date.now()+900000,userId:'human',username:'human',role:'user',tenantId:'tenant'};
+  writeFileSync(join(scratch,'config.json'),JSON.stringify(config));
+  const result=await run(['--raw'],true);
+  expect(result.code).toBe(0);
+  expect(result.stdout).toBe(raw);
+  expect(paths).toHaveLength(1);
+  expect(paths[0]).toMatch(/\/decrypt$/);
 },20000);

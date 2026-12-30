@@ -1,5 +1,8 @@
 # Transparent CLI recovery, including agents
 
+Historical decision. The owner superseded unattended iPhone recovery on
+2026-12-30. See the [current terminal confirmation policy](../../../README.md#authentication).
+
 Owner chooses automatic recovery also for agents/scripts on 31 October; existing
 app is confirmed working. The previous technical draft and Astra recon guide
 this change. Current base CLI 5.6.0/460f0bf; server 1.82.1 already supports recovery.

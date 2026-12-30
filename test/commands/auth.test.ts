@@ -114,13 +114,14 @@ vi.mock('../../src/lib/cli-recovery.js', async () => ({
 describe('auth commands', () => {
   let program: Command;
   let consoleSpy: ReturnType<typeof vi.spyOn>;
-  const tty = [process.stdin, process.stdout].map(s => Object.getOwnPropertyDescriptor(s, 'isTTY'));
+  const tty = [process.stdin, process.stdout, process.stderr].map(s => Object.getOwnPropertyDescriptor(s, 'isTTY'));
 
   beforeEach(async () => {
     vi.stubEnv('CI', undefined);
+    vi.stubEnv('GITHUB_ACTIONS', undefined);
     program = new Command();
     program.exitOverride();
-    for (const stream of [process.stdin, process.stdout]) Object.defineProperty(stream, 'isTTY', {configurable: true, value: true});
+    for (const stream of [process.stdin, process.stdout, process.stderr]) Object.defineProperty(stream, 'isTTY', {configurable: true, value: true});
 
     const { registerAuthCommands } = await import('../../src/commands/auth.js');
     registerAuthCommands(program);
@@ -133,7 +134,7 @@ describe('auth commands', () => {
     vi.clearAllMocks();
     vi.unstubAllEnvs();
     process.exitCode = undefined;
-    [process.stdin, process.stdout].forEach((stream, index) => {
+    [process.stdin, process.stdout, process.stderr].forEach((stream, index) => {
       if (tty[index]) Object.defineProperty(stream, 'isTTY', tty[index]!);else Reflect.deleteProperty(stream, 'isTTY');
     });
   });
@@ -210,11 +211,15 @@ describe('auth commands', () => {
       expect(terminalCliRecovery).toHaveBeenCalledExactlyOnceWith(client);
       expect(terminalQrLogin).not.toHaveBeenCalled();expect(webLogin).not.toHaveBeenCalled();expect(client.login).not.toHaveBeenCalled();
     });
-    it('allows explicit recovery with JSON in a nonTTY agent invocation', async () => {
-      for (const stream of [process.stdin,process.stdout]) Object.defineProperty(stream,'isTTY',{configurable:true,value:false});
-      const output = await import('../../src/lib/output.js');
-      await program.parseAsync(['node','test','login','--recover','--json']);
-      expect(output.json).toHaveBeenCalledWith(expect.objectContaining({success:true,user:expect.objectContaining({id:'123'})}));
+    it.each(['--recover', '--iphone'])('refuses %s with JSON before starting any login', async flag => {
+      const recovery = await import('../../src/lib/cli-recovery.js');
+      const {client} = await import('../../src/lib/client.js');
+      const exit = vi.spyOn(process,'exit').mockImplementation(() => {throw new Error('Expected refusal');});
+      try {
+        await expect(program.parseAsync(['node','test','login',flag,'--json'])).rejects.toThrow('Expected refusal');
+        expect(recovery.coordinateCliRecovery).not.toHaveBeenCalled();
+        expect(client.loginWithIPhone).not.toHaveBeenCalled();
+      } finally {exit.mockRestore();}
     });
     it('does not report a replacement login as the completed recovery', async () => {
       const config = await import('../../src/lib/config.js'), recovery = await import('../../src/lib/cli-recovery.js');
@@ -225,9 +230,9 @@ describe('auth commands', () => {
       });
       const exit = vi.spyOn(process,'exit').mockImplementation(() => {throw new Error('Expected failure');});
       try {
-        await expect(program.parseAsync(['node','test','login','--recover','--json'])).rejects.toThrow('Expected failure');
+        await expect(program.parseAsync(['node','test','login','--recover'])).rejects.toThrow('Expected failure');
         const output = await import('../../src/lib/output.js');
-        expect(output.json).toHaveBeenCalledWith(expect.objectContaining({success:false,error:expect.stringMatching(/session changed/)}));
+        expect(output.error).toHaveBeenCalledWith(expect.stringMatching(/session changed/));
       } finally {exit.mockRestore();vi.mocked(config.getProfile).mockImplementation(initial);}
     });
     it('offers terminal QR login alongside existing methods', () => {
