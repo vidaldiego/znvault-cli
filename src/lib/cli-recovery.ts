@@ -9,6 +9,7 @@ import {authenticationFingerprint, beginProfileAuthentication, cancelProfileAuth
 import {cliLoginOrigin, parseCliLoginResponse, type QrLoginPeer, type QrLoginResult, type RecoveryReceipt} from './qr-login.js';
 import {acquireRefreshLock, isRefreshLockHeld, computeLockKey, lockFilePathFor} from './client/refresh-lock.js';
 import {getVersion} from './version.js';
+import {PhoneConsentError} from './phone-consent.js';
 
 export interface RecoverCliOptions {
   signal?: AbortSignal;
@@ -165,7 +166,7 @@ export async function recoverCliLogin(peer: QrLoginPeer, options: RecoverCliOpti
     return {success: false, ...metadata, error: retry ? 'CLI recovery was rate limited.' + retry : controller.signal.aborted ? 'CLI recovery expired or cancelled.' :
       error instanceof Error && error.message === 'MOBILE_AUTH_EVENTS_DISCONNECTED' ? 'Live authentication events disconnected. Run login --recover explicitly to try again; no session was stored.' :
       error instanceof Error && error.message.startsWith('MOBILE_AUTH_EVENTS_') ? 'Live authentication events are unavailable. Explicitly retry or use password/TOTP; no session was stored.' :
-      error instanceof RecoveryError ? error.message : 'CLI recovery did not finish. Run login --recover explicitly to try again; no session was stored.'};
+      error instanceof RecoveryError || error instanceof PhoneConsentError ? error.message : 'CLI recovery did not finish. Run login --recover explicitly to try again; no session was stored.'};
   } finally {
     if (timer) clearTimeout(timer);
     options.signal?.removeEventListener('abort', cancel);

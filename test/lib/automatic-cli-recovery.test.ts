@@ -6,6 +6,15 @@ import {store, setRuntimeProfile, getProfile, invalidateAllProfileCaches} from '
 import * as httpModule from '../../src/lib/client/http.js';
 import {terminalCliRecovery} from '../../src/lib/qr-login-presentation.js';
 
+import {confirmPhoneRequest, requirePhoneTerminal} from '../../src/lib/phone-consent.js';
+
+// Simulate an operator for the protocol tests. The binary suite uses the real policy.
+vi.mock('../../src/lib/phone-consent.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/lib/phone-consent.js')>(),
+  requirePhoneTerminal: vi.fn(),
+  confirmPhoneRequest: vi.fn(async () => {}),
+}));
+
 const configure = (present = terminalCliRecovery) => httpModule.configureAutomaticRecovery?.({present});
 let paths: string[], outcome: number, refreshStatus: number, pending: boolean;
 let replace: (() => void) | undefined;
@@ -45,7 +54,26 @@ function credentials(expired=false,marked=false) {
   store.set('profiles',{remembered:p});invalidateAllProfileCaches();
 }
 describe('ordinary HTTP automatic iPhone recovery',()=>{
-  it('recovers missing auth before sending an unsent write, leaving stdout pristine in nonTTY',async()=>{
+  it.each(['missing', 'expired', '401'])('stops unattended %s before the recovery protocol', async state => {
+    configure();
+    if (state !== 'missing') credentials(state === 'expired');
+    if (state === '401') outcome = 401;
+    vi.mocked(requirePhoneTerminal).mockImplementationOnce(() => {throw new Error('interactive confirmation required');});
+    await expect(new httpModule.HttpClient().get('/v1/fixture')).rejects.toThrow('interactive confirmation');
+    expect(paths).toEqual(state === 'missing' ? [] : state === 'expired' ? ['/auth/refresh'] : ['/v1/fixture','/auth/refresh']);
+    expect(getProfile('remembered')?.cliRecovery?.state).toBe('active');
+  });
+  it('requires a new decision on retry and never sends after refusal',async()=>{
+    configure();
+    vi.mocked(confirmPhoneRequest).mockRejectedValueOnce(new Error('refused'));
+    const peer = new httpModule.HttpClient();
+    await expect(peer.get('/v1/fixture')).rejects.toThrow();
+    expect(paths).toEqual(['/auth/mfa/iphone/protocol']);
+    expect(getProfile('remembered')?.cliRecovery?.state).toBe('active');
+    await peer.get('/v1/fixture');
+    expect(paths.filter(path=>path.endsWith('/start'))).toHaveLength(1);
+  });
+  it('recovers missing auth before sending an unsent write, leaving stdout pristine after consent',async()=>{
     configure();const stdout=vi.spyOn(process.stdout,'write').mockImplementation(()=>true);
     expect(await new httpModule.HttpClient().post('/v1/fixture',{value:1})).toEqual({value:'original-data'});
     expect(paths.filter(x=>x.endsWith('/start'))).toHaveLength(1);expect(paths.filter(x=>x==='/v1/fixture')).toHaveLength(1);

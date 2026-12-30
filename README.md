@@ -213,12 +213,17 @@ Browser/password login does not enroll recovery: choose iPhone QR to do so.
 The same iPhone must approve recovery with number matching and biometrics.
 The original recovery deadline is **30 days from the QR login**; refreshing or
 recovering never moves it. Ordinary refresh still has its seven-day inactivity
-policy. Ordinary commands automatically try the remembered iPhone when their
-HUMAN session cannot continue. This also works in agents, scripts, pipes and CI:
-number matching and progress go to stderr; JSON and raw stdout stay intact.
-The comparison number is large in a wide terminal and compact in logs or narrow terminals.
-Recovery never reads stdin or opens a browser. `login --recover` starts the same
-flow explicitly and supports JSON; initial QR enrollment still requires a terminal.
+policy. Ordinary commands can offer recovery when a human session cannot
+continue. **No iPhone request is sent until you type `yes` in the terminal.**
+Enter, Ctrl+C, a closed terminal or 30 seconds without an answer cancel the
+prompt. A decision covers one request. The phone must still approve it.
+
+Automation can use a valid session and ordinary refresh. If a phone is needed,
+CI, redirected streams, quiet mode, JSON and raw/field output fail without
+sending a request. Stop the job on this error. Run
+`znvault --profile <name> login --recover` in your own terminal, then retry the operation. Neither
+`login --recover` nor `login --iphone` bypasses confirmation. Initial QR
+enrollment still requires a terminal.
 API keys, environment credentials, local mode and authentication control commands
 do not start automatic recovery. Both tenant accounts and global superadmins use
 the same flow. A sent write is never reissued without a proven replay guarantee;
