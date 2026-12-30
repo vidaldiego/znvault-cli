@@ -140,14 +140,19 @@ export async function qrLogin(peer: QrLoginPeer, options: QrLoginOptions): Promi
     if (profile.cliRecovery?.state === 'active' && profile.cliRecovery.installationId !== protocol.installationId) {
       fail('The remembered iPhone belongs to a different Vault installation. Verify the original installation before retiring this binding; use a separate profile for this Vault.');
     }
-    if (options.beforeStart) {
-      check();
-      const prepared = await options.beforeStart(snapshot);
-      snapshot = authenticationFingerprint(prepared);
-      expectedPreference = prepared.cliRecoveryPreference ?? null;
-    }
-    const begun = beginProfileAuthentication(profileName, current => {check(current);});
-    generation = begun.authGeneration;snapshot = authenticationFingerprint(begun);
+    const begin = async (): Promise<void> => {
+      if (options.beforeStart) {
+        check();
+        if (snapshot === undefined) return fail();
+        const prepared = await options.beforeStart(snapshot);
+        snapshot = authenticationFingerprint(prepared);
+        expectedPreference = prepared.cliRecoveryPreference ?? null;
+      }
+      const begun = beginProfileAuthentication(profileName, current => {check(current);});
+      generation = begun.authGeneration;snapshot = authenticationFingerprint(begun);
+    };
+    if (profile.cliRecovery?.state==='revocation_pending') fail('Finish the pending logout before starting another login.');
+    if (!profile.cliRecovery) await begin();
     const pair = await crypto.subtle.generateKey({name: 'ECDH', namedCurve: 'P-256'}, false, ['deriveBits']);
     privateKey = pair.privateKey;
     const publicPoint = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
@@ -185,6 +190,7 @@ export async function qrLogin(peer: QrLoginPeer, options: QrLoginOptions): Promi
           transferOwner = {userId: text(context.userId), tenantId: text(context.tenantId)};
         } else if (status.transfer !== undefined && status.transfer !== '') fail();
         check();
+        if (profile.cliRecovery) await begin();
         const tokens = parseCliLoginResponse(await request('complete', {...proof, ...(keyBytes ? {keyBytes: deviceBytes(keyBytes)} : {})}),
           rememberIphone ? {origin, installationId: attempt.installationId} : undefined);
         completed = true;

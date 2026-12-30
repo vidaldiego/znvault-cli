@@ -39,6 +39,7 @@ vi.mock('../../src/lib/config.js', async () => ({
   invalidateProfileCache: vi.fn(),
 }));
 vi.mock('../../src/lib/client/refresh-lock.js', () => ({
+  isRefreshLockHeld: vi.fn(async () => false),
   computeLockKey: vi.fn(() => 'k'),
   acquireRefreshLock: vi.fn(async () => ({ lockKey: 'k', release: vi.fn(async () => {}) })),
   REFRESH_LOCK_TIMEOUT_MS: 5000,

@@ -177,11 +177,15 @@ export function registerAuthCommands(program: Command): void {
             options.password === undefined && options.passwordFile === undefined && options.totp === undefined &&
             !options.json && command.optsWithGlobals().json !== true && !['true', '1'].includes(process.env.CI ?? '') &&
             process.stdin.isTTY && process.stdout.isTTY && !ambientAuth && !getProfile(profileName)?.apiKey) {
+          const remembered = getProfile(profileName)?.cliRecovery;
           const method = await promptSelect('How do you want to sign in?', [
+            ...(remembered?.state === 'active' && remembered.expiresAtSec*1000 > Date.now()
+              ? [{name:'Recover with the original iPhone (no password or QR)',value:'recover'}] : []),
             {name: 'iPhone (scan QR; remember this CLI when available)', value: 'qr'},
             {name: 'Web browser', value: 'web'}, {name: 'Username and password', value: 'password'},
             {name: 'Password and iPhone approval', value: 'iphone'},
           ]);
+          options.recover = method === 'recover';
           options.qr = method === 'qr';options.web = method === 'web';options.iphone = method === 'iphone';
         }
         if (options.recover || options.iphone) {
@@ -198,7 +202,6 @@ export function registerAuthCommands(program: Command): void {
           // QR admits the full profile/protocol before retirement or policy mutation.
           const preference = getProfile(profileName)?.cliRecoveryPreference;
           const rememberIphone = options.rememberIphone ?? (preference === 'off' ? false : 'auto');
-          if (!options.recover && !options.qr) await retireStoredCliRecovery(profileName);
           if (options.qr && getProfile(profileName)?.cliRecoveryPreference !== preference) {
             throw new Error('CLI recovery preference changed. Start login again.');
           }
@@ -252,8 +255,7 @@ export function registerAuthCommands(program: Command): void {
         }
 
         // Standard interactive login
-        if (!options.iphone) await retireStoredCliRecovery(profileName);
-        let snapshot = authenticationFingerprint(getProfile(profileName) ?? {...CONFIG_DEFAULTS});
+        const snapshot = authenticationFingerprint(getProfile(profileName) ?? {...CONFIG_DEFAULTS});
         const origin = client.getBaseUrl(), pin = client.getTlsSpkiSha256(), insecure = getConfig().insecure;
         const username = options.username ?? await promptUsername();
 
@@ -294,11 +296,6 @@ export function registerAuthCommands(program: Command): void {
               console.error(`Password login for ${JSON.stringify(username)} at ${new URL(origin).origin}.`);
               console.error(`Approve in ZnVault Authenticator using ${pending.comparisonNumber}.`);
               if (pending.pushStatus !== 'sent') console.error('Open Requests in Authenticator to find the pending approval.');
-            },beforeStart:async current => {
-              checkProfile(current);
-              const prepared = await retireStoredCliRecovery(profileName,snapshot);
-              if (!prepared) throw new Error('CLI profile changed. Start login again.');
-              snapshot = authenticationFingerprint(prepared);
             }},checkProfile)
             : await client.login(username,password,totp,checkProfile);
 

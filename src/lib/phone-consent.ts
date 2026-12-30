@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline/promises';
+import { isatty, ReadStream } from 'node:tty';
 import { stopSpinnersForPrompt } from './output.js';
 import { isQuietMode, isTuiMode } from './output-mode.js';
 import type { RequestOptions } from './client/types.js';
@@ -9,6 +10,7 @@ export function phoneAction({ method, path, body }: RequestOptions): string | un
   if (method !== 'POST') return;
   switch (path.replace(/^\/v1\//, '/').replace(/\/$/, '')) {
     case '/auth/cli/recovery/start': return 'recover this CLI session';
+    case '/oauth/iphone/start': return 'authorize SSO';
     case '/auth/unseal/iphone/start': return 'approve unseal';
     case '/user-sealed/approval/iphone/start': return 'approve User-Sealed access';
     case '/auth/login':
@@ -16,10 +18,17 @@ export function phoneAction({ method, path, body }: RequestOptions): string | un
   }
 }
 
+// The SSO controller uses stdin for a single JSON request and IPC for the code.
+// Only an interactive parent passes a separate terminal for human input.
+function ssoTerminal(): boolean {
+  return process.connected && !!process.send && process.argv.at(-2) === 'sso' &&
+    process.argv.at(-1) === 'authorize' && isatty(4);
+}
+
 export function requirePhoneTerminal(): void {
   if (process.env.CI || isQuietMode() || !process.stderr.isTTY ||
       process.argv.some(arg => /^(?:-q|--(?:quiet|json|raw|field|print-port|non-interactive|yes))(?:=|$)/.test(arg)) ||
-      !process.stdin.isTTY || !process.stdout.isTTY || !isTuiMode()) {
+      !(ssoTerminal() || (process.stdin.isTTY && process.stdout.isTTY && isTuiMode()))) {
     throw new PhoneConsentError('iPhone approval requires interactive confirmation. Retry in a terminal without machine output flags.');
   }
 }
@@ -29,7 +38,8 @@ export async function confirmPhoneRequest(action: string, origin: string, signal
   requirePhoneTerminal();
   signal?.throwIfAborted();
   stopSpinnersForPrompt();
-  const prompt = createInterface({ input: process.stdin, output: process.stderr, terminal: true });
+  const terminal = ssoTerminal() ? new ReadStream(4) : undefined;
+  const prompt = createInterface({ input: terminal ?? process.stdin, output: process.stderr, terminal: true });
   const cancelled = new AbortController();
   const stop = (): void => { cancelled.abort(); };
   prompt.once('SIGINT', stop);
@@ -47,5 +57,6 @@ export async function confirmPhoneRequest(action: string, origin: string, signal
     throw new PhoneConsentError('Cancelled. No iPhone request sent.');
   } finally {
     prompt.close();
+    terminal?.destroy();
   }
 }

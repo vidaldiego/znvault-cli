@@ -5,6 +5,11 @@ All notable changes to the ZnVault CLI will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- Follow an in-flight refresh across CLI processes. Preserve a remembered session on a rejected replacement password or abandoned phone prompt.
+- Support one S256 PKCE authorization over private IPC. When Vault requires MFA, ask for a scoped iPhone decision without replacing an active Vault session. Each phone request still requires terminal confirmation.
+
 ## [8.0.1] - 2026-12-30
 
 ### Security

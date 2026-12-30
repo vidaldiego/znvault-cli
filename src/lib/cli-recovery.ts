@@ -114,8 +114,6 @@ export async function recoverCliLogin(peer: QrLoginPeer, options: RecoverCliOpti
     }
     const waitEvents = record(protocol.waitEvents ?? {}), openEvents = peer.openEventStream?.bind(peer);
     if (waitEvents.version !== 1 || waitEvents.enabled !== true || !openEvents) fail('Live authentication events are unavailable. Explicitly retry or use password/TOTP.');
-    const begun = beginProfileAuthentication(name, current => {check(current);}, true);
-    generation = begun.authGeneration;snapshot = authenticationFingerprint(begun);
     const codeVerifier = randomBytes(32).toString('base64url');
     const started = record(await request('start', {grantId: saved.grantId, credential: saved.credential,
       codeChallenge: createHash('sha256').update(codeVerifier).digest('base64url')}));
@@ -135,6 +133,10 @@ export async function recoverCliLogin(peer: QrLoginPeer, options: RecoverCliOpti
       const state = record(value);
       if (state.expiresAt !== attempt.expiresAt) fail('Invalid CLI recovery response. Start again.');
       if (state.state === 'approved') {
+        // Before approval cancellation cannot revoke a family. After sending complete
+        // it may already be replaced, so discard the old credentials before dispatch.
+        const begun = beginProfileAuthentication(name, current => {check(current);}, true);
+        generation = begun.authGeneration;snapshot = authenticationFingerprint(begun);
         const tokens = parseCliLoginResponse(await request('complete', {...proof, codeVerifier}));
         if (tokens.userSealedUnlocked || tokens.expiresIn > saved.expiresAtSec - Math.floor(Date.now()/1000) + 1 ||
             (initial.credentials?.userId && (tokens.user.id !== initial.credentials.userId || tokens.user.tenantId !== initial.credentials.tenantId))) {
@@ -200,6 +202,7 @@ export async function coordinateCliRecovery(peer: QrLoginPeer,
   process.on('SIGINT', cancel);process.on('SIGTERM', cancel);
   if (signal?.aborted) cancel();
   const check = (): Profile => {
+    if (Date.now() >= grant.expiresAtSec*1000) fail('Remembered iPhone expired. Sign in again to renew the binding.');
     if (controller.signal.aborted || Date.now() >= deadline) fail('CLI recovery expired or cancelled.');
     invalidateProfileCache(name);
     const current = getProfile(name);
