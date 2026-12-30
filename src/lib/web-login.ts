@@ -319,9 +319,13 @@ export async function webLogin(baseUrlOverride?: string): Promise<{
   let generation: string | undefined, stored = false;
 
   try {
-    const begun = beginProfileAuthentication(name);
-    generation = begun.authGeneration;
-    const snapshot = authenticationFingerprint(begun, false);
+    const previous = getProfile(name);
+    if (previous?.cliRecovery && (previous.cliRecovery.state !== 'active' ||
+        previous.url !== (baseUrlOverride ?? config.url) || config.insecure))
+      throw new Error('Check the original Vault and finish any pending logout first.');
+    const begun = previous?.cliRecovery ? previous : beginProfileAuthentication(name);
+    if (!previous?.cliRecovery) generation = begun.authGeneration;
+    let snapshot = authenticationFingerprint(begun, false);
     const check = (): void => {
       invalidateProfileCache(name);
       if (getActiveProfileName() !== name || authenticationFingerprint(getProfile(name), false) !== snapshot ||
@@ -372,11 +376,21 @@ export async function webLogin(baseUrlOverride?: string): Promise<{
     );
     check();
 
+    const expiresAt = Date.now()+tokens.expiresIn*1000;
+    if (previous?.cliRecovery) {
+      if (!tokens.accessToken || !tokens.refreshToken || !tokens.user.id || !tokens.user.username || !tokens.user.role ||
+          !Number.isSafeInteger(tokens.expiresIn) || tokens.expiresIn < 1) throw new Error('Invalid web login response.');
+      const {retireStoredCliRecovery} = await import('./cli-recovery.js');
+      const prepared = await retireStoredCliRecovery(name,authenticationFingerprint(previous));
+      if (!prepared) throw new Error('Profile changed during web login.');
+      snapshot = authenticationFingerprint(prepared, false);
+      check();
+    }
     // 9. Store credentials
     storeCredentials({
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
-      expiresAt: Date.now() + tokens.expiresIn * 1000,
+      expiresAt,
       userId: tokens.user.id,
       username: tokens.user.username,
       role: tokens.user.role,

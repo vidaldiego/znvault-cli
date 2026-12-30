@@ -16,6 +16,8 @@ export interface RequestOptions {
   skipAuth?: boolean;
   /** Single-use approvals must never be replayed after a 401. */
   skipAuthRefresh?: boolean;
+  /** A multi-step approval bound to a specific JTI cannot proactively rotate it. */
+  fixedAccessToken?: boolean;
   signal?: AbortSignal;
   /** Check the initiating named profile/family before transport and refresh writes. */
   sessionGuard?: (candidateAccessToken?: string) => void;

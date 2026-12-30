@@ -13,7 +13,7 @@ vi.mock('ora', () => ({default: () => ({
 vi.mock('node:readline/promises', () => ({createInterface: vi.fn()}));
 
 describe('phone challenge boundaries', () => {
-  it.each(['/auth/cli/recovery/start', '/v1/auth/unseal/iphone/start',
+  it.each(['/auth/cli/recovery/start', '/v1/oauth/iphone/start', '/v1/auth/unseal/iphone/start',
     '/v1/user-sealed/approval/iphone/start'])('protects %s and leaves cancellation available', path => {
     expect(phoneAction({method: 'POST', path})).toBeTruthy();
     for (const step of ['cancel', 'complete', 'status', 'events']) {

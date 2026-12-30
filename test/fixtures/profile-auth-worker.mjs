@@ -60,7 +60,19 @@ try {
     await program.parseAsync(['node','fixture','config','set','url','https://changed.example.test']);
   } else if (mode === 'recover') stored = await exerciseRecovery();
   else if (mode === 'automatic') stored = await exerciseRecovery(true);
-  else if (mode === 'refresh') {
+  else if (mode === 'follow-refresh') {
+    const {HttpClient} = await import('../../dist/lib/client/http.js');
+    const peer = new HttpClient();
+    peer.request = async () => {throw new Error('Follower must not submit another refresh');};
+    const lockfile=(await import('proper-lockfile')).default, check=lockfile.check;
+    lockfile.check=async (...args)=>{
+      const held=await check(...args);
+      if (held) process.send({phase:'following-refresh'});
+      return held;
+    };
+    await peer.refreshToken({skipIfLive:false});
+    if (config.getCredentials()?.accessToken!=='late-refresh-access') throw new Error('Not rotated');
+  } else if (mode === 'refresh') {
     const {HttpClient} = await import('../../dist/lib/client/http.js');
     const peer = new HttpClient();
     peer.request = async options => {

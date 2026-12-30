@@ -34,6 +34,17 @@ beforeEach(() => {
 });
 afterEach(() => {for(const child of children) if(child.exitCode === null) child.kill();rmSync(directory,{recursive:true,force:true});});
 describe('real profile-store processes share one authentication generation', () => {
+  it('follows pendingRefresh without resubmitting the marked token', async () => {
+    const owner=launch('refresh');
+    await owner.wait('refresh-sent');
+    expect(data().profiles.remembered.credentials.pendingRefresh).toBeDefined();
+    const follower=launch('follow-refresh');
+    await follower.wait('following-refresh');
+    owner.child.send({continue:true});
+    expect((await owner.done).status).toBe(0);
+    expect((await follower.done).status).toBe(0);
+    expect(data().profiles.remembered.credentials.pendingRefresh).toBeUndefined();
+  },20000);
   it('shares one recovery between processes without follower promotion', async () => {
     const owner = launch('automatic');await owner.wait('before-complete');
     const follower = launch('automatic');await follower.wait('following');

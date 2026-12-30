@@ -234,10 +234,37 @@ or granting unseal/additional approval. Use a fresh full login when a primary
 unlock is needed, and approve each separate access window as usual.
 
 Logout retires the recovery grant even after the ordinary tokens have expired.
-Replacing the login, changing its Vault URL, or deleting the profile first retires
-that grant at its original Vault. If that Vault is unreachable, local tokens are
-cleared and retirement remains pending; retry logout before replacing/deleting
-the profile. Copying a profile never copies its recovery capability.
+Changing the Vault URL, renaming or deleting the profile retires the grant at its
+original Vault. An explicit password or browser replacement retires it only after
+a valid response. A remembered QR replacement waits until the phone has approved
+and the transfer has been checked, before sending completion. A cancelled or
+denied recovery keeps the prior credentials until completion is dispatched.
+An uncertain recovery completion may have replaced the family. Never restore a
+snapshot or replay that completion. If retirement fails, local tokens are cleared
+and the proof stays unusable until logout succeeds. Copying a profile never
+copies its recovery capability.
+
+### SSO from an intervention controller
+
+Keep the application's own session for the entire authorized operation.
+`znvault --no-plugins --profile <name> sso authorize` is a private Node
+IPC command for a new authorization. It requires a named HTTPS user profile.
+The parent provides one stdin JSON object containing `origin`, `username`,
+`clientId`, `redirectUri`, `state`, `nonce` and the S256 challenge `pkce`.
+Keep the verifier in the parent and check the returned state and redirect URI.
+Only the code, state and redirect URI cross IPC. Never store or log them.
+For interactive approval the controller passes its input terminal as file
+descriptor 4 and inherits stderr. A background controller must omit that
+terminal and use `--quiet`. Never forward confirmation via the JSON channel.
+
+An initial read can refresh or recover the session. A second CLI observing a
+marked refresh follows the writer via filesystem events and accepts only a valid
+successor for the same identity. A timeout requires an explicit retry. A marked
+token is never submitted again. When a current session lacks MFA, the command
+asks before sending one number-matched phone approval for this authorization, using SSE.
+This also works after password and TOTP with a paired iPhone. The server must
+support the scoped OAuth endpoints and existing consent. Denial, disconnection
+or a changed session stops the operation without starting a replacement login.
 
 ```bash
 znvault login -u admin -p 'password'

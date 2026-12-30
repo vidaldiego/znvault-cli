@@ -13,6 +13,7 @@ import http from 'node:http';
 import { createHash, timingSafeEqual, X509Certificate } from 'node:crypto';
 import { checkServerIdentity, type PeerCertificate } from 'node:tls';
 import {
+  getConfigPath,
   getConfig,
   getCredentials,
   getApiKey,
@@ -34,7 +35,8 @@ import {
   type Profile,
 } from '../config.js';
 import type {QrLoginPeer, QrLoginResult} from '../qr-login.js';
-import { acquireRefreshLock, computeLockKey } from './refresh-lock.js';
+import {waitForRecoveryOwner} from '../mobile-auth/recovery-follower.js';
+import { acquireRefreshLock, computeLockKey, isRefreshLockHeld, lockFilePathFor } from './refresh-lock.js';
 import * as output from '../output.js';
 import type { RequestOptions, ClientConfig, InvocationContext } from './types.js';
 import type { LoginResponse, StoredCredentials, FullConfig } from '../../types/index.js';
@@ -249,6 +251,36 @@ export class HttpClient {
     };
   }
 
+  /** Follow the writer via filesystem events. A marked JTI is never posted again. */
+  private async followRotation(initial: StoredCredentials, guard: () => void): Promise<boolean> {
+    const name = getActiveProfileName(), key = computeLockKey(initial.refreshToken, name);
+    const read = (): boolean => {
+      invalidateProfileCache(name);
+      guard();
+      const next = getCredentials();
+      if (next?.userId !== initial.userId || next.tenantId !== initial.tenantId)
+        throw new Error('CLI session changed during refresh.');
+      return !next.pendingRefresh && next.refreshToken !== initial.refreshToken &&
+        next.accessToken !== initial.accessToken && next.expiresAt > Date.now();
+    };
+    if (!await isRefreshLockHeld(key)) return read();
+    try {
+      await waitForRecoveryOwner({
+        configPath:getConfigPath(), lockPath:lockFilePathFor(key)+'.lock',
+        signal:AbortSignal.timeout(3500),
+        recheck:async () => {
+          if (read()) return 'ready';
+          if (await isRefreshLockHeld(key)) return 'pending';
+          return read() ? 'ready' : 'failed';
+        },
+      });
+    } catch {
+      if (read()) return true;
+      throw Object.assign(new Error('Another process owns or just ended refresh. Retry explicitly.'),{statusCode:409});
+    }
+    return read();
+  }
+
   /**
    * Ensure token is valid, refreshing if needed with mutex to prevent race conditions.
    * The synchronization ensures that only one refresh happens even if multiple
@@ -265,15 +297,6 @@ export class HttpClient {
 
     // Check token validity - if not expired, we're done
     if (!isTokenExpired()) return;
-
-    // §A.1 gate: never start a proactive refresh on an already-marked token.
-    // The marked token must NEVER be presented; trigger a non-revoking hard
-    // re-auth instead and emit the recovery observability event (A3).
-    const decision = decidePendingRefresh();
-    if (decision.action !== 'none') {
-      logPendingRefreshRecovery(decision.action === 'clean-relogin' ? decision.reason : 'marker_in_flight');
-      throw new RefreshHardReauthError(true);
-    }
 
     // Double-check pattern: after confirming expiry, a CONCURRENT caller may have
     // started a refresh while we were checking. TypeScript "proves" this.refreshPromise
@@ -323,6 +346,7 @@ export class HttpClient {
     // Gate: a marked token must NEVER be presented (design §A.1).
     const decision = decidePendingRefresh();
     if (decision.action !== 'none') {
+      if (await this.followRotation(credentials,guard)) return;
       logPendingRefreshRecovery(decision.action === 'clean-relogin' ? decision.reason : 'marker_in_flight');     // A3 observability
       throw new RefreshHardReauthError(true);
     }
@@ -369,7 +393,10 @@ export class HttpClient {
         }
       }
 
-      if (fresh?.pendingRefresh) throw new RefreshHardReauthError(true);
+      if (fresh?.pendingRefresh) {
+        if (!lock && await this.followRotation(fresh,guard)) return;
+        throw new RefreshHardReauthError(true);
+      }
       await this.postRefreshWithRetry(fresh ?? credentials, 0, guard);
     } catch (error) {
       guard();
@@ -435,10 +462,41 @@ export class HttpClient {
    * Login with username and password
    */
   async login(username: string, password: string, totp?: string, beforeStart?: (current: Profile) => void): Promise<LoginResponse> {
-    return await this.authenticatePassword(beforeStart, async guard => await this.request<LoginResponse>({
+    const authenticate = async (guard: () => void): Promise<LoginResponse> => await this.request<LoginResponse>({
       method: 'POST', path: '/auth/login', body: {username,password,totpCode:totp},
       skipAuth: true, skipAuthRefresh: true, sessionGuard: guard,
-    }));
+    });
+    if (beforeStart && getConfig().cliRecovery) {
+      return await this.replaceRememberedLogin(beforeStart,authenticate);
+    }
+    return await this.authenticatePassword(beforeStart,authenticate);
+  }
+
+  /** Only explicit login may replace a remembered identity. Keep it until Vault accepts the new one. */
+  private async replaceRememberedLogin(check: (current: Profile) => void,
+    authenticate: (guard: () => void) => Promise<LoginResponse>): Promise<LoginResponse> {
+    const name = getActiveProfileName(), profile = getProfile(name);
+    if (!profile || profile.cliRecovery?.state !== 'active' || new URL(profile.url).href !== new URL(this.getBaseUrl()).href ||
+        this.getInsecure()) throw new Error('Check the original Vault and finish any pending logout first.');
+    const guard = this.authenticationGuard();
+    check(profile);
+    const response = await authenticate(guard);
+    guard();
+    if (!response.accessToken || !response.refreshToken || !response.user.id || !response.user.username ||
+        !response.user.role || (response.user.tenantId !== null && !response.user.tenantId) ||
+        !Number.isSafeInteger(response.expiresIn) || response.expiresIn < 1)
+      throw new Error('Invalid replacement login response.');
+    const expiresAt = Date.now()+response.expiresIn*1000;
+    const {retireStoredCliRecovery} = await import('../cli-recovery.js');
+    const prepared = await retireStoredCliRecovery(name,authenticationFingerprint(profile));
+    if (!prepared || name !== getActiveProfileName()) throw new Error('Profile changed during login.');
+    const expected = authenticationFingerprint(prepared);
+    storeCredentials({accessToken:response.accessToken,refreshToken:response.refreshToken,expiresAt,
+      userId:response.user.id,username:response.user.username,role:response.user.role,tenantId:response.user.tenantId},()=>{
+      invalidateProfileCache(name);
+      if (authenticationFingerprint(getProfile(name))!==expected) throw new Error('Profile changed during login.');
+    });
+    return response;
   }
 
   async loginWithIPhone(username: string, password: string,
@@ -456,6 +514,7 @@ export class HttpClient {
       completeLogin: async complete => {
         preflightGuard();
         options.signal?.throwIfAborted();
+        if (beforeStart && profile.cliRecovery) return await this.replaceRememberedLogin(beforeStart,complete);
         if (options.beforeStart) await options.beforeStart(profile);
         options.signal?.throwIfAborted();
         if (getActiveProfileName() !== profileName || new URL(this.getBaseUrl()).href !== target.href ||
@@ -540,7 +599,7 @@ export class HttpClient {
     const send = (): Promise<T> => this.prepareRequest<T>({...options, sessionGuard: guard});
     if (!getCredentials() && eligible()) await recover();
     // Refresh completes (and releases its lock) before recovery can ask the phone.
-    if (!options.skipAuth && !recovery.attempted && getCredentials()?.refreshToken && isTokenExpired()) {
+    if (!options.skipAuth && !options.fixedAccessToken && !recovery.attempted && getCredentials()?.refreshToken && isTokenExpired()) {
       try {await this.ensureValidToken(guard);}
       catch (error) {if (status(error) === 401 && eligible()) await recover();else throw error;}
     }

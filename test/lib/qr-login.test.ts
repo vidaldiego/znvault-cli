@@ -280,6 +280,15 @@ describe('terminal QR device login', () => {
     expect(await qrLogin(f.peer, {onPending: vi.fn()})).toMatchObject({success: false});
     expect(state.profile.credentials).toBeUndefined(); expect(state.writes).toBe(0);
   });
+  it('keeps the original remembered phone when cancelling a new QR before approval',async()=>{
+    const f=fixture(), controller=new AbortController(), beforeStart=vi.fn();
+    state.profile.cliRecovery={state:'active',installationId:f.installationId};
+    const before=structuredClone(state.profile);
+    expect(await qrLogin(f.peer,{beforeStart,onPending:()=>controller.abort(),signal:controller.signal})).toMatchObject({success:false});
+    expect(beforeStart).not.toHaveBeenCalled();
+    expect(f.calls('cancel')).toHaveLength(1);
+    expect(state.profile).toEqual(before);
+  });
   it('cancels from the pending presentation without polling or storing', async () => {
     const f = fixture(), controller = new AbortController();
     expect(await qrLogin(f.peer, {onPending: () => {controller.abort();}, signal: controller.signal})).toMatchObject({success: false});

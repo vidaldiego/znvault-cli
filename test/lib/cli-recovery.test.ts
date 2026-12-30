@@ -107,6 +107,15 @@ describe('explicit same-iPhone recovery', () => {
     expect(f.peer.request.mock.calls.filter(([x])=>x.path.endsWith('/start'))).toHaveLength(0);
     expect(getProfile('remembered')).toEqual(before);
   });
+  it.each(['denied','expired','cancelled'])('keeps the previous session when a pending push is %s',async state=>{
+    const f=recoveryPeer(), before=structuredClone(getProfile('remembered'));
+    const original=f.peer.request.getMockImplementation()!;
+    f.peer.request.mockImplementation(async options=>options.path.endsWith('/status') ? {state,expiresAt:f.expiresAt} : original(options));
+    const {recoverCliLogin}=await import('../../src/lib/cli-recovery.js');
+    expect(await recoverCliLogin(f.peer,{onPending:vi.fn(async()=>{})})).toMatchObject({success:false});
+    expect(f.peer.request.mock.calls.some(([o])=>o.path.endsWith('/complete'))).toBe(false);
+    expect(getProfile('remembered')).toEqual(before);
+  });
   it('stays idle for 90 seconds and reads only on a real revision', async () => {
     vi.useFakeTimers();const f = recoveryPeer(), original = f.peer.request.getMockImplementation()!;let reads = 0, send!:()=>void;
     f.peer.request.mockImplementation(async options => {
@@ -297,6 +306,15 @@ describe('retirement before replacing local profiles', () => {
 });
 
 describe('existing HTTP auth paths keep recovery authority separate', () => {
+  it('preserves a remembered login on a bad password or TOTP',async()=>{
+    const {HttpClient}=await import('../../src/lib/client/http.js');
+    const before=structuredClone(getProfile('remembered'));
+    const peer=new HttpClient();
+    const request=vi.spyOn(peer,'request').mockRejectedValue(new Error('rejected'));
+    await expect(peer.login('fixture/alice','fixture','000000',vi.fn())).rejects.toThrow('rejected');
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(getProfile('remembered')).toEqual(before);
+  });
   it('honors the pre-prompt profile snapshot before sending a password login', async () => {
     const old = getProfile('remembered')!;delete old.cliRecovery;store.set('profiles',{remembered:old});invalidateAllProfileCaches();
     const expectedGeneration = old.authGeneration;

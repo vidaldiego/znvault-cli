@@ -1,3 +1,4 @@
+import {registerAuthorization} from './authorize.js';
 // Path: src/commands/sso/index.ts
 
 /**
@@ -31,6 +32,7 @@ export function registerSSOCommands(parent: Command, opts?: RegisterOptions): vo
     // and will surface the "must use /v1/superadmin/*" error if invoked
     // by a superadmin (correct: those ops are unsupported cross-tenant).
     registerCrudCommands(sso, asSuperadmin);
+    if (!asSuperadmin) registerAuthorization(sso);
     registerUserCommands(sso);
   });
 }
